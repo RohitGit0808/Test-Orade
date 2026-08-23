@@ -17,6 +17,14 @@ type Store struct {
 	db *sql.DB
 }
 
+// NewNoopStore returns a Store that silently no-ops all operations.
+// Used when PostgreSQL is unavailable; allows the orchestrator to start without persistence.
+func NewNoopStore() *Store {
+	return &Store{db: nil}
+}
+
+func (s *Store) available() bool { return s.db != nil }
+
 func NewStore(dsn string) (*Store, error) {
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
@@ -34,11 +42,15 @@ func NewStore(dsn string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.db == nil { return nil }
+	return s.db.Close()
+}
 
 // ── Test Suites ──────────────────────────────────────────────────────────────
 
 func (s *Store) CreateTestSuite(ctx context.Context, suite *models.TestSuite) error {
+	if !s.available() { return nil }
 	retryJSON, _ := json.Marshal(suite.RetryPolicy)
 	labelsJSON, _ := json.Marshal(suite.Labels)
 
@@ -74,6 +86,7 @@ func (s *Store) CreateTestSuite(ctx context.Context, suite *models.TestSuite) er
 }
 
 func (s *Store) GetTestSuite(ctx context.Context, id string) (*models.TestSuite, error) {
+	if !s.available() { return nil, nil }
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, name, description, status, parallelism, retry_policy, labels,
 		       total_tests, completed_tests, passed_tests, failed_tests,
@@ -126,6 +139,7 @@ func (s *Store) GetTestSuite(ctx context.Context, id string) (*models.TestSuite,
 }
 
 func (s *Store) ListTestSuites(ctx context.Context, limit, offset int) ([]*models.TestSuite, error) {
+	if !s.available() { return nil, nil }
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, status, total_tests, completed_tests, passed_tests, failed_tests, created_at
 		FROM test_suites ORDER BY created_at DESC LIMIT $1 OFFSET $2`, limit, offset)
@@ -146,6 +160,7 @@ func (s *Store) ListTestSuites(ctx context.Context, limit, offset int) ([]*model
 }
 
 func (s *Store) UpdateSuiteStatus(ctx context.Context, id string, status models.SuiteStatus) error {
+	if !s.available() { return nil }
 	var q string
 	var args []any
 	switch status {
@@ -164,6 +179,7 @@ func (s *Store) UpdateSuiteStatus(ctx context.Context, id string, status models.
 }
 
 func (s *Store) IncrementSuiteCounters(ctx context.Context, suiteID string, passed, failed int) error {
+	if !s.available() { return nil }
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE test_suites SET
 			completed_tests = completed_tests + $1,
@@ -177,6 +193,7 @@ func (s *Store) IncrementSuiteCounters(ctx context.Context, suiteID string, pass
 // ── Test Runs ────────────────────────────────────────────────────────────────
 
 func (s *Store) CreateTestRun(ctx context.Context, run *models.TestRun) error {
+	if !s.available() { return nil }
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO test_runs (id, suite_id, test_id, attempt, status, created_at)
 		VALUES ($1,$2,$3,$4,$5,now())`,
@@ -185,6 +202,7 @@ func (s *Store) CreateTestRun(ctx context.Context, run *models.TestRun) error {
 }
 
 func (s *Store) UpdateTestRun(ctx context.Context, run *models.TestRun) error {
+	if !s.available() { return nil }
 	artifactsJSON, _ := json.Marshal(run.Artifacts)
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE test_runs SET
@@ -199,6 +217,7 @@ func (s *Store) UpdateTestRun(ctx context.Context, run *models.TestRun) error {
 }
 
 func (s *Store) GetTestRuns(ctx context.Context, suiteID string) ([]*models.TestRun, error) {
+	if !s.available() { return nil, nil }
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT r.id, r.suite_id, r.test_id, s.name, r.attempt, r.status,
 		       r.worker_id, r.duration_ms, r.failure_reason, r.trace_id,
@@ -240,6 +259,7 @@ func (s *Store) GetTestRuns(ctx context.Context, suiteID string) ([]*models.Test
 // ── Workers ──────────────────────────────────────────────────────────────────
 
 func (s *Store) UpsertWorker(ctx context.Context, w *models.Worker) error {
+	if !s.available() { return nil }
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO workers (id, hostname, ip, status, capabilities, max_parallel, running_tests, last_heartbeat)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,now())
@@ -252,6 +272,7 @@ func (s *Store) UpsertWorker(ctx context.Context, w *models.Worker) error {
 }
 
 func (s *Store) UpdateWorkerStatus(ctx context.Context, id string, status models.WorkerStatus, running int) error {
+	if !s.available() { return nil }
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE workers SET status=$1, running_tests=$2, last_heartbeat=now() WHERE id=$3`,
 		string(status), running, id)
@@ -259,6 +280,7 @@ func (s *Store) UpdateWorkerStatus(ctx context.Context, id string, status models
 }
 
 func (s *Store) ListWorkers(ctx context.Context) ([]*models.Worker, error) {
+	if !s.available() { return nil, nil }
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, hostname, ip, status, capabilities, max_parallel, running_tests, registered_at, last_heartbeat
 		FROM workers WHERE last_heartbeat > now() - interval '60 seconds'
@@ -286,6 +308,7 @@ func (s *Store) ListWorkers(ctx context.Context) ([]*models.Worker, error) {
 // ── Test Events ──────────────────────────────────────────────────────────────
 
 func (s *Store) RecordTestEvent(ctx context.Context, evt *models.TestEvent) error {
+	if !s.available() { return nil }
 	payloadJSON, _ := json.Marshal(map[string]any{})
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO test_events
@@ -299,6 +322,7 @@ func (s *Store) RecordTestEvent(ctx context.Context, evt *models.TestEvent) erro
 }
 
 func (s *Store) GetTestEvents(ctx context.Context, suiteID string, limit int) ([]*models.TestEvent, error) {
+	if !s.available() { return nil, nil }
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, suite_id, test_id, test_name, event_type, status,
 		       duration_ms, failure_reason, trace_id, worker_id, created_at

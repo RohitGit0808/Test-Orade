@@ -1,5 +1,11 @@
 .PHONY: setup run stop build test dashboard proto migrate clean
 
+# ── Go path detection ────────────────────────────────────────────────────────
+# Support Go installed in ~/go/bin (no-sudo install) or system-wide
+GOBIN  := $(shell echo $${HOME}/go/bin)
+export PATH := $(GOBIN):$(PATH)
+export GOPATH := $(HOME)/gopath
+
 # ── Environment ─────────────────────────────────────────────────────────────
 GOCMD      = go
 GOBUILD    = $(GOCMD) build
@@ -14,24 +20,40 @@ WORKER_BIN       = bin/worker
 CLI_BIN          = bin/testctl
 
 # ── Setup ────────────────────────────────────────────────────────────────────
-setup: check-deps install-tools
+setup: install-go check-deps install-tools
 	@echo "==> Downloading Go dependencies..."
 	$(GOMOD) tidy
-	@echo "==> Starting infrastructure (Kafka, Postgres, OTEL)..."
-	cd infra && $(DOCKER) compose up -d
-	@echo "==> Waiting for Postgres to be ready..."
-	sleep 5
-	@echo "==> Running database migrations..."
-	$(MAKE) migrate
 	@echo "==> Building dashboard dependencies..."
 	cd dashboard && npm install
+	@if which docker > /dev/null 2>&1; then \
+	  echo "==> Starting infrastructure (Kafka, Postgres, OTEL)..."; \
+	  cd infra && $(DOCKER) compose up -d; \
+	  echo "==> Waiting for Postgres to be ready..."; \
+	  sleep 8; \
+	  $(MAKE) migrate; \
+	else \
+	  echo "⚠️  Docker not found — skipping infra startup. See docs/setup.md for manual setup."; \
+	fi
 	@echo ""
 	@echo "✅ Setup complete. Run 'make run' to start everything."
 
+# Install Go if not present (macOS arm64)
+install-go:
+	@if ! which go > /dev/null 2>&1; then \
+	  echo "==> Go not found. Installing Go 1.22 to ~/go ..."; \
+	  ARCH=$$(uname -m); \
+	  if [ "$$ARCH" = "arm64" ]; then GOARCH=arm64; else GOARCH=amd64; fi; \
+	  curl -sL https://go.dev/dl/go1.22.10.darwin-$${GOARCH}.tar.gz -o /tmp/go.tar.gz; \
+	  tar -xzf /tmp/go.tar.gz -C $${HOME}/; \
+	  echo "✅ Go installed at ~/go/bin/go"; \
+	else \
+	  echo "✅ Go already installed: $$(go version)"; \
+	fi
+
 check-deps:
-	@which docker > /dev/null || (echo "ERROR: docker not found" && exit 1)
-	@which go > /dev/null || (echo "ERROR: go not found" && exit 1)
-	@which npm > /dev/null || (echo "ERROR: npm not found" && exit 1)
+	@which go > /dev/null || (echo "ERROR: go not found. Run 'make install-go'" && exit 1)
+	@which npm > /dev/null || (echo "ERROR: npm not found. Install Node.js from https://nodejs.org" && exit 1)
+	@which docker > /dev/null 2>&1 || echo "⚠️  Warning: docker not found. Infra (Kafka/Postgres) requires Docker Desktop."
 
 install-tools:
 	@which protoc > /dev/null 2>&1 || echo "Warning: protoc not found; skipping proto generation"
@@ -77,19 +99,28 @@ migrate:
 
 # ── Run (local Docker Compose) ───────────────────────────────────────────────
 run: build
-	@echo "==> Starting infrastructure..."
-	cd infra && $(DOCKER) compose up -d
-	@echo "==> Starting orchestrator..."
-	TESTORADE_ENV=local $(ORCHESTRATOR_BIN) &
-	@echo "==> Starting worker agent..."
-	TESTORADE_ENV=local $(WORKER_BIN) &
+	@if which docker > /dev/null 2>&1; then \
+	  echo "==> Starting infrastructure..."; \
+	  cd infra && $(DOCKER) compose up -d; \
+	  sleep 3; \
+	else \
+	  echo "⚠️  Docker not found — starting orchestrator without Kafka/Postgres."; \
+	  echo "   Set DATABASE_URL and KAFKA_BROKERS env vars to connect to external services."; \
+	fi
+	@echo "==> Starting orchestrator (background)..."
+	@TESTORADE_ENV=local DATABASE_URL="$${DATABASE_URL:-postgres://testorade:testorade@localhost:5432/testorade?sslmode=disable}" \
+	  KAFKA_BROKERS="$${KAFKA_BROKERS:-}" \
+	  $(ORCHESTRATOR_BIN) &
+	@sleep 1
+	@echo "==> Starting worker agent (background)..."
+	@TESTORADE_ENV=local ORCHESTRATOR_URL="http://localhost:8080" $(WORKER_BIN) &
 	@echo ""
 	@echo "✅ TestOracle running!"
 	@echo "   Orchestrator API: http://localhost:8080"
-	@echo "   Metrics:          http://localhost:9090/metrics"
+	@echo "   Metrics:          http://localhost:8080/metrics"
 	@echo "   Dashboard:        http://localhost:3000"
 	@echo ""
-	@echo "Run 'make dashboard' to start the React dashboard"
+	@echo "Run 'make dashboard' in another terminal to start the React dashboard"
 
 run-infra:
 	cd infra && $(DOCKER) compose up -d
@@ -98,10 +129,11 @@ run-orchestrator: build-orchestrator
 	TESTORADE_ENV=local $(ORCHESTRATOR_BIN)
 
 run-worker: build-worker
-	TESTORADE_ENV=local $(WORKER_BIN)
+	TESTORADE_ENV=local ORCHESTRATOR_URL="http://localhost:8080" $(WORKER_BIN)
 
 dashboard:
 	@echo "==> Starting dashboard dev server..."
+	@echo "   Open: http://localhost:3000"
 	cd dashboard && npm run dev
 
 # ── Stop ─────────────────────────────────────────────────────────────────────

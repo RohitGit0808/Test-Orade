@@ -33,10 +33,14 @@ func main() {
 	// ── PostgreSQL store ─────────────────────────────────────────────────────
 	store, err := orchestrator.NewStore(cfg.DatabaseURL)
 	if err != nil {
-		log.Fatalf("FATAL: connect to postgres: %v", err)
+		log.Printf("WARN: connect to postgres: %v", err)
+		log.Println("WARN: Running without PostgreSQL — data will not be persisted. Start Postgres and restart.")
+		// Create an in-memory no-op store so the orchestrator can still serve requests
+		store = orchestrator.NewNoopStore()
+	} else {
+		defer store.Close()
+		log.Println("Connected to PostgreSQL")
 	}
-	defer store.Close()
-	log.Println("Connected to PostgreSQL")
 
 	// ── Scheduler ───────────────────────────────────────────────────────────
 	sched := orchestrator.NewScheduler(store)
