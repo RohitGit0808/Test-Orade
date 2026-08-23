@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -17,6 +16,7 @@ type Scheduler struct {
 	store   *Store
 	queue   []*models.Task          // FIFO queue of pending tasks
 	workers map[string]*models.Worker
+	suites  map[string]*models.TestSuite // in-memory suite registry
 	// subscribers for live event streaming (WebSocket)
 	subs    map[string][]chan *models.TestEvent
 	subsMu  sync.RWMutex
@@ -26,6 +26,7 @@ func NewScheduler(store *Store) *Scheduler {
 	return &Scheduler{
 		store:   store,
 		workers: make(map[string]*models.Worker),
+		suites:  make(map[string]*models.TestSuite),
 		subs:    make(map[string][]chan *models.TestEvent),
 	}
 }
@@ -33,10 +34,13 @@ func NewScheduler(store *Store) *Scheduler {
 // EnqueueSuite breaks a suite into individual tasks and adds them to the queue.
 func (s *Scheduler) EnqueueSuite(ctx context.Context, suite *models.TestSuite) error {
 	if err := s.store.CreateTestSuite(ctx, suite); err != nil {
-		return fmt.Errorf("persist suite: %w", err)
+		log.Printf("[scheduler] warn: persist suite: %v (continuing in-memory)", err)
 	}
 
 	s.mu.Lock()
+	// Store in-memory copy
+	suiteCopy := *suite
+	s.suites[suite.ID] = &suiteCopy
 	defer s.mu.Unlock()
 
 	// Enqueue tests respecting depends_on order (simple topological sort)
@@ -115,9 +119,18 @@ func (s *Scheduler) CompleteTask(ctx context.Context, task *models.Task, result 
 		passed = 1
 	} else {
 		failed = 1
-		// Re-enqueue for retry if under max retries
-		suite, _ := s.store.GetTestSuite(ctx, task.SuiteID)
-		if suite != nil && task.Attempt < suite.RetryPolicy.MaxRetries {
+		// Re-enqueue for retry if under max retries (check in-memory first, then DB)
+		s.mu.RLock()
+		memSuite := s.suites[task.SuiteID]
+		s.mu.RUnlock()
+		var maxRetries int
+		if memSuite != nil {
+			maxRetries = memSuite.RetryPolicy.MaxRetries
+		} else {
+			suite, _ := s.store.GetTestSuite(ctx, task.SuiteID)
+			if suite != nil { maxRetries = suite.RetryPolicy.MaxRetries }
+		}
+		if task.Attempt < maxRetries {
 			s.mu.Lock()
 			retask := *task
 			retask.Attempt++
@@ -126,6 +139,14 @@ func (s *Scheduler) CompleteTask(ctx context.Context, task *models.Task, result 
 			log.Printf("[scheduler] retrying %s (attempt %d)", task.TestSpec.Name, retask.Attempt)
 		}
 	}
+
+	// Update in-memory suite counters
+	s.mu.Lock()
+	if mem := s.suites[task.SuiteID]; mem != nil {
+		mem.CompletedTests++
+		if passed == 1 { mem.PassedTests++ } else { mem.FailedTests++ }
+	}
+	s.mu.Unlock()
 
 	_ = s.store.IncrementSuiteCounters(ctx, task.SuiteID, passed, failed)
 
@@ -151,29 +172,30 @@ func (s *Scheduler) CompleteTask(ctx context.Context, task *models.Task, result 
 }
 
 func (s *Scheduler) checkSuiteComplete(ctx context.Context, suiteID string) {
-	suite, err := s.store.GetTestSuite(ctx, suiteID)
-	if err != nil || suite == nil {
+	s.mu.Lock()
+	mem := s.suites[suiteID]
+	if mem == nil || mem.Status != models.SuiteRunning {
+		s.mu.Unlock()
 		return
 	}
-	if suite.Status != models.SuiteRunning {
-		return
-	}
-
-	s.mu.RLock()
 	queued := 0
 	for _, t := range s.queue {
-		if t.SuiteID == suiteID {
-			queued++
-		}
+		if t.SuiteID == suiteID { queued++ }
 	}
-	s.mu.RUnlock()
-
-	if queued == 0 && suite.CompletedTests >= suite.TotalTests {
+	if queued == 0 && mem.CompletedTests >= mem.TotalTests {
 		status := models.SuiteCompleted
-		if suite.FailedTests > 0 {
-			status = models.SuiteFailed
-		}
-		_ = s.store.UpdateSuiteStatus(ctx, suiteID, status)
+		if mem.FailedTests > 0 { status = models.SuiteFailed }
+		mem.Status = status
+		now := time.Now().UTC()
+		mem.CompletedAt = &now
+	}
+	s.mu.Unlock()
+
+	s.mu.RLock()
+	mem = s.suites[suiteID]
+	s.mu.RUnlock()
+	if mem != nil && (mem.Status == models.SuiteCompleted || mem.Status == models.SuiteFailed) {
+		_ = s.store.UpdateSuiteStatus(ctx, suiteID, mem.Status)
 		s.publishEvent(suiteID, &models.TestEvent{
 			EventID:   uuid.New().String(),
 			SuiteID:   suiteID,
@@ -193,6 +215,9 @@ func (s *Scheduler) CancelSuite(ctx context.Context, suiteID string) error {
 		}
 	}
 	s.queue = remaining
+	if mem := s.suites[suiteID]; mem != nil {
+		mem.Status = models.SuiteCancelled
+	}
 	s.mu.Unlock()
 
 	return s.store.UpdateSuiteStatus(ctx, suiteID, models.SuiteCancelled)
@@ -203,6 +228,36 @@ func (s *Scheduler) QueueDepth() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.queue)
+}
+
+// GetSuite returns the in-memory suite by ID (fast path; DB is fallback in handler).
+func (s *Scheduler) GetSuite(id string) *models.TestSuite {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	suite := s.suites[id]
+	if suite == nil { return nil }
+	copy := *suite
+	return &copy
+}
+
+// ListSuites returns all in-memory suites, most recent first.
+func (s *Scheduler) ListSuites() []*models.TestSuite {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*models.TestSuite, 0, len(s.suites))
+	for _, suite := range s.suites {
+		copy := *suite
+		out = append(out, &copy)
+	}
+	// Sort by created_at descending
+	for i := 0; i < len(out)-1; i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].CreatedAt.After(out[i].CreatedAt) {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out
 }
 
 // ── Worker management ────────────────────────────────────────────────────────

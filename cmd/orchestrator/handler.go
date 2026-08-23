@@ -195,23 +195,33 @@ func (h *Handler) handleListSuites(w http.ResponseWriter, r *http.Request) {
 	if limit == 0 {
 		limit = 20
 	}
+	// Try DB first; fall back to in-memory scheduler state
 	suites, err := h.store.ListTestSuites(r.Context(), limit, offset)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+	if err != nil || len(suites) == 0 {
+		suites = h.scheduler.ListSuites()
+		if offset < len(suites) {
+			suites = suites[offset:]
+		}
+		if limit < len(suites) {
+			suites = suites[:limit]
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"suites": suites,
+		"suites":      suites,
 		"queue_depth": h.scheduler.QueueDepth(),
 	})
 }
 
 func (h *Handler) handleGetSuite(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	// Try DB first; fall back to in-memory
 	suite, err := h.store.GetTestSuite(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if suite == nil {
+		suite = h.scheduler.GetSuite(id)
 	}
 	if suite == nil {
 		writeError(w, http.StatusNotFound, "suite not found")
