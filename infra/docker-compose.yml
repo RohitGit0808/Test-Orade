@@ -1,0 +1,144 @@
+version: "3.9"
+
+networks:
+  testorade:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  kafka_data:
+  redis_data:
+
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: testorade-postgres
+    environment:
+      POSTGRES_DB: testorade
+      POSTGRES_USER: testorade
+      POSTGRES_PASSWORD: testorade
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../db/migrations:/docker-entrypoint-initdb.d
+    networks:
+      - testorade
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U testorade"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Zookeeper ───────────────────────────────────────────────────────────────
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.7.0
+    container_name: testorade-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - testorade
+    healthcheck:
+      test: echo srvr | nc localhost 2181 | grep Mode
+      interval: 10s
+      retries: 5
+
+  # ── Kafka ───────────────────────────────────────────────────────────────────
+  kafka:
+    image: confluentinc/cp-kafka:7.7.0
+    container_name: testorade-kafka
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    networks:
+      - testorade
+    healthcheck:
+      test: kafka-topics --bootstrap-server localhost:9092 --list
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # ── Kafka UI ────────────────────────────────────────────────────────────────
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: testorade-kafka-ui
+    depends_on:
+      - kafka
+    ports:
+      - "8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: testorade-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+    networks:
+      - testorade
+
+  # ── OpenTelemetry Collector ─────────────────────────────────────────────────
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.111.0
+    container_name: testorade-otel-collector
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel/config.yaml
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "8888:8888"   # Collector metrics
+      - "8889:8889"   # Prometheus exporter
+    networks:
+      - testorade
+    depends_on:
+      - kafka
+
+  # ── Redis ───────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: testorade-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - testorade
+    command: redis-server --appendonly yes
+
+  # ── Orchestrator ─────────────────────────────────────────────────────────── 
+  # (Comment out to run locally with 'make run-orchestrator')
+  # orchestrator:
+  #   build:
+  #     context: ..
+  #     dockerfile: Dockerfile.orchestrator
+  #   container_name: testorade-orchestrator
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #     kafka:
+  #       condition: service_healthy
+  #   ports:
+  #     - "8080:8080"
+  #     - "9090:9090"
+  #     - "7000:7000"
+  #   environment:
+  #     DATABASE_URL: postgres://testorade:testorade@postgres:5432/testorade?sslmode=disable
+  #     KAFKA_BROKERS: kafka:29092
+  #     OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+  #     RAFT_BIND_ADDR: "0.0.0.0:7000"
+  #     RAFT_DATA_DIR: /data/raft
+  #     RAFT_SINGLE_NODE: "true"
+  #   networks:
+  #     - testorade

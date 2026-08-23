@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: testorade
+  labels:
+    app.kubernetes.io/name: testorade
+    app.kubernetes.io/part-of: testorade

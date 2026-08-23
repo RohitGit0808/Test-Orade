@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: testorade-worker
+  namespace: testorade
+  labels:
+    app: testorade-worker
+spec:
+  selector:
+    matchLabels:
+      app: testorade-worker
+  template:
+    metadata:
+      labels:
+        app: testorade-worker
+    spec:
+      serviceAccountName: testorade-worker
+      containers:
+        - name: worker
+          image: testorade/worker:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: testorade-config
+          env:
+            - name: WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+          # Docker socket mount so workers can run test-worker containers
+          volumeMounts:
+            - name: docker-socket
+              mountPath: /var/run/docker.sock
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "kill -0 1"]
+            initialDelaySeconds: 10
+            periodSeconds: 30
+      volumes:
+        - name: docker-socket
+          hostPath:
+            path: /var/run/docker.sock
+            type: Socket
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          effect: NoSchedule

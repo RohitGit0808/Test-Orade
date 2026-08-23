@@ -1,0 +1,32 @@
+# Go
+bin/
+*.exe
+*.test
+vendor/
+
+# Node
+node_modules/
+dist/
+dashboard/dist/
+test-worker/dist/
+
+# Raft data
+/tmp/testorade/
+
+# Env
+.env
+*.env
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Build artifacts
+*.o
+*.a
+*.so
+
+# Docker
+.dockerignore

@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: testorade-config
+  namespace: testorade
+data:
+  DATABASE_URL: "postgres://testorade:testorade@postgres:5432/testorade?sslmode=disable"
+  KAFKA_BROKERS: "kafka:29092"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector:4317"
+  RAFT_BIND_ADDR: "0.0.0.0:7000"
+  RAFT_DATA_DIR: "/data/raft"
+  RAFT_SINGLE_NODE: "true"
+  ORCHESTRATOR_URL: "http://orchestrator:8080"
+  WORKER_IMAGE: "testorade/test-worker:latest"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: testorade-secrets
+  namespace: testorade
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: "testorade"
+  POSTGRES_USER: "testorade"
+  POSTGRES_DB: "testorade"

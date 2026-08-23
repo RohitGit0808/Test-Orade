@@ -1,0 +1,172 @@
+syntax = "proto3";
+
+package orchestrator;
+option go_package = "github.com/testorade/testorade/pkg/pb";
+
+import "google/protobuf/timestamp.proto";
+
+// ── Test Suite ───────────────────────────────────────────────────────────────
+
+message TestSuite {
+  string id          = 1;
+  string name        = 2;
+  string description = 3;
+  repeated TestSpec tests = 4;
+  RetryPolicy retry_policy = 5;
+  int32 parallelism  = 6;
+  map<string, string> labels = 7;
+}
+
+message TestSpec {
+  string id          = 1;
+  string name        = 2;
+  string type        = 3; // playwright | k6 | api
+  string file        = 4;
+  map<string, string> env = 5;
+  int32 timeout_sec  = 6;
+  repeated string depends_on = 7;
+}
+
+message RetryPolicy {
+  int32 max_retries         = 1;
+  int32 backoff_multiplier  = 2;
+  int32 initial_delay_sec   = 3;
+}
+
+message SubmitSuiteRequest  { TestSuite suite = 1; }
+message SubmitSuiteResponse {
+  string suite_id = 1;
+  string message  = 2;
+}
+
+message GetSuiteStatusRequest  { string suite_id = 1; }
+message GetSuiteStatusResponse {
+  string suite_id        = 1;
+  SuiteStatus status     = 2;
+  int32 total_tests      = 3;
+  int32 completed_tests  = 4;
+  int32 passed_tests     = 5;
+  int32 failed_tests     = 6;
+  int32 running_tests    = 7;
+  google.protobuf.Timestamp started_at   = 8;
+  google.protobuf.Timestamp completed_at = 9;
+  repeated TestRunResult results = 10;
+}
+
+message CancelSuiteRequest  { string suite_id = 1; }
+message CancelSuiteResponse { bool success = 1; string message = 2; }
+
+message TestRunResult {
+  string test_id    = 1;
+  string test_name  = 2;
+  TestStatus status = 3;
+  int64 duration_ms = 4;
+  string failure_reason = 5;
+  string trace_id   = 6;
+  string worker_id  = 7;
+  google.protobuf.Timestamp started_at   = 8;
+  google.protobuf.Timestamp completed_at = 9;
+}
+
+enum SuiteStatus {
+  SUITE_UNKNOWN   = 0;
+  SUITE_QUEUED    = 1;
+  SUITE_RUNNING   = 2;
+  SUITE_COMPLETED = 3;
+  SUITE_FAILED    = 4;
+  SUITE_CANCELLED = 5;
+}
+
+enum TestStatus {
+  TEST_UNKNOWN  = 0;
+  TEST_QUEUED   = 1;
+  TEST_RUNNING  = 2;
+  TEST_PASSED   = 3;
+  TEST_FAILED   = 4;
+  TEST_SKIPPED  = 5;
+}
+
+// ── Worker Registration ──────────────────────────────────────────────────────
+
+message Worker {
+  string id         = 1;
+  string hostname   = 2;
+  string ip         = 3;
+  WorkerStatus status = 4;
+  repeated string capabilities = 5; // playwright | k6 | api
+  int32 max_parallel = 6;
+  int32 running_tests = 7;
+}
+
+enum WorkerStatus {
+  WORKER_UNKNOWN  = 0;
+  WORKER_IDLE     = 1;
+  WORKER_BUSY     = 2;
+  WORKER_DRAINING = 3;
+  WORKER_OFFLINE  = 4;
+}
+
+message RegisterWorkerRequest  { Worker worker = 1; }
+message RegisterWorkerResponse { string worker_id = 1; bool accepted = 2; }
+
+message HeartbeatRequest  { string worker_id = 1; WorkerStatus status = 2; int32 running_tests = 3; }
+message HeartbeatResponse { bool ok = 1; }
+
+message DeregisterWorkerRequest  { string worker_id = 1; }
+message DeregisterWorkerResponse { bool ok = 1; }
+
+// ── Task Assignment ──────────────────────────────────────────────────────────
+
+message PollTaskRequest  { string worker_id = 1; repeated string capabilities = 2; }
+message PollTaskResponse {
+  bool has_task  = 1;
+  string task_id = 2;
+  TestSpec test  = 3;
+  string suite_id = 4;
+  map<string, string> env = 5;
+}
+
+message CompleteTaskRequest {
+  string task_id    = 1;
+  string worker_id  = 2;
+  TestStatus status = 3;
+  int64 duration_ms = 4;
+  string failure_reason = 5;
+  string trace_id   = 6;
+  bytes  artifacts  = 7; // JSON: screenshot URLs, video path
+}
+message CompleteTaskResponse { bool ok = 1; }
+
+// ── Event Stream ─────────────────────────────────────────────────────────────
+
+message WatchSuiteRequest  { string suite_id = 1; }
+message TestEvent {
+  string event_id   = 1;
+  string suite_id   = 2;
+  string test_id    = 3;
+  string test_name  = 4;
+  string event_type = 5; // queued | started | passed | failed | cancelled
+  TestStatus status = 6;
+  int64 duration_ms = 7;
+  string failure_reason = 8;
+  string trace_id   = 9;
+  string worker_id  = 10;
+  google.protobuf.Timestamp timestamp = 11;
+}
+
+// ── Services ─────────────────────────────────────────────────────────────────
+
+service OrchestratorService {
+  rpc SubmitSuite(SubmitSuiteRequest) returns (SubmitSuiteResponse);
+  rpc GetSuiteStatus(GetSuiteStatusRequest) returns (GetSuiteStatusResponse);
+  rpc CancelSuite(CancelSuiteRequest) returns (CancelSuiteResponse);
+  rpc WatchSuite(WatchSuiteRequest) returns (stream TestEvent);
+}
+
+service WorkerService {
+  rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc DeregisterWorker(DeregisterWorkerRequest) returns (DeregisterWorkerResponse);
+  rpc PollTask(PollTaskRequest) returns (PollTaskResponse);
+  rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse);
+}

@@ -1,0 +1,33 @@
+name: smoketest-suite
+description: Sample test suite for TestOracle quickstart
+
+tests:
+  - name: homepage-loads
+    type: playwright
+    file: tests/e2e/homepage.spec.ts
+    timeout_sec: 30
+    env:
+      BASE_URL: "http://localhost:3000"
+
+  - name: user-login
+    type: playwright
+    file: tests/e2e/login.spec.ts
+    timeout_sec: 60
+    depends_on:
+      - homepage-loads
+    env:
+      BASE_URL: "http://localhost:3000"
+      TEST_USER: "test@example.com"
+
+  - name: payment-flow
+    type: playwright
+    file: tests/e2e/payment.spec.ts
+    timeout_sec: 90
+    depends_on:
+      - user-login
+
+parallelism: 2
+retry_policy:
+  max_retries: 2
+  backoff_multiplier: 2
+  initial_delay_sec: 5

@@ -1,0 +1,72 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: 'testorade-orchestrator'
+          scrape_interval: 15s
+          static_configs:
+            - targets: ['host.docker.internal:8080']
+
+processors:
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  resource:
+    attributes:
+      - key: deployment.environment
+        value: "local"
+        action: insert
+
+exporters:
+  # Log traces to stdout for debugging
+  debug:
+    verbosity: basic
+
+  # Kafka exporter — traces as JSON to Kafka topic
+  kafka:
+    brokers: ["kafka:29092"]
+    protocol_version: 2.6.0
+    topic: testorade.otel-traces
+    encoding: otlp_json
+
+  # Prometheus metrics exporter
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    namespace: testorade
+    send_timestamps: true
+
+  # OTLP forward (for future ClickHouse integration)
+  otlp/forward:
+    endpoint: localhost:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, resource]
+      exporters: [debug, kafka]
+
+    metrics:
+      receivers: [otlp, prometheus]
+      processors: [memory_limiter, batch]
+      exporters: [debug, prometheus]
+
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]
