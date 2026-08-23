@@ -1,4 +1,5 @@
 # 🔮 TestOracle
+<img width="1280" height="832" alt="Screenshot 2026-08-23 at 11 47 27 AM" src="https://github.com/user-attachments/assets/90cb2d4e-7e36-44d7-903c-c119e4dc908a" />
 
 > **Kubernetes-native distributed test orchestration with Raft consensus, OTEL tracing, and real-time dashboards.**
 
